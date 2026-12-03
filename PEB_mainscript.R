@@ -25,7 +25,7 @@ library(readr)
 
 # 2. loading Custom Functions ####
 
-source("hajcak_matching2.R")
+source("match_trials_hajcak.R")
 source("generate_sca_plot.R")
 source("run_meta_analysis.R")
 source("effect_size_extraction.R")
@@ -119,9 +119,7 @@ inside(M, {
       target_rt = branch(node2_transform, 
                          "none" ~ rt, 
                          "log"  ~ log(rt))
-      ########### von Svens Code: # Make sure not infinites creep in here
-    #   data$rt_transformed[!is.finite(data$rt_transformed)] <- NA
-    # ) %>%
+     ) %>%
     
     # Node 3: Within-unique_subject Outlier (based on 'target_rt')
     group_by(unique_subject) %>%
@@ -293,7 +291,7 @@ inside(M, {
                       )
                     ) %>% ungroup(),
                   
-                  "matching" ~ hajcak_matching2(df_n7)
+                  "matching" ~ match_trials_hajcak(df_n7)
   )
   
   # =========================================================================
