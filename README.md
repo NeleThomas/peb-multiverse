@@ -1,6 +1,6 @@
 # Multiverse Analysis of Post-Error Slowing (PES)
 
-**Bachelor Thesis Repository** **Author:** Nele Thomas  
+**Repository** **Author:** Nele Thomas  
 **Institution:** Universität Heidelberg 
 
 ---
