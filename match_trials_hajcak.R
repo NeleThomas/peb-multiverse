@@ -17,14 +17,12 @@ match_trials_hajcak <- function(data, rt_var = "target_rt") {   # Node 2: log ->
   # ---------------------------------------------------------------
   # 0. Vorbereitung
   #    row_id: fortlaufende Nummer -> "Trial danach" = row_id + 1
-  #    ok:     Trial ist gültig (RT- und Personen-Ausschlüsse, keine Non-Response)
   # ---------------------------------------------------------------
   data <- data %>%
     arrange(unique_subject, block, trial) %>%
     mutate(
       row_id   = row_number(),
-      match_rt = .data[[rt_var]],
-      ok       = coalesce(rt_eligible & subj_eligible & !is.na(accuracy), FALSE)
+      match_rt = .data[[rt_var]]
     )
 
   # ---------------------------------------------------------------
@@ -90,5 +88,5 @@ match_trials_hajcak <- function(data, rt_var = "target_rt") {   # Node 2: log ->
       row_id %in% con_rows ~ "control",
       TRUE                 ~ NA_character_
     )) %>%
-    select(-row_id, -match_rt, -ok)
+    select(-row_id, -match_rt)
 }

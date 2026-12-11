@@ -9,6 +9,7 @@
 # install.packages("future")
 # install.packages("patchwork")
 # install.packages("metafor")
+# install.packages("readxl")
 
 library(tidyverse)
 library(multiverse)
@@ -50,8 +51,10 @@ columns <- c("task_name"
              , "dataset_id"
              , "subject"
              , "block"
-             , "trial", "rt"
+             , "trial"
+             , "rt"
              , "accuracy"
+             , "study_id"
 )
 all_true <- "and"
 
@@ -62,7 +65,6 @@ raw_data <- query_db(
   target_table = "observation_table",
   argument_relation = all_true
 )
-
 
 # NUR ZUM TESTEN 
 #raw_data <- raw_data %>% filter(dataset_id %in% unique(raw_data$dataset_id)[1:3])
@@ -77,28 +79,42 @@ source("sample_description.R")
 # ---------------------------------------------------------
 # Sort the data before the multiverse
 # ---------------------------------------------------------
+
+# rt unit check
+rt_check <- raw_data %>%
+  group_by(dataset_id) %>%
+  summarise(median_rt = median(rt[rt > 0 & rt < 100], na.rm = TRUE))
+
+bad_units <- rt_check %>% filter(is.na(median_rt) | median_rt < 0.1 | median_rt > 5)
+if (nrow(bad_units) > 0) {
+  stop("RT-unit not correct (must be in seconds) in DS: ",
+       paste(bad_units$dataset_id, collapse = ", "))
+}
+
 raw_data <- raw_data %>% 
-  mutate(accuracy = ifelse(accuracy %in% c(0, 1), accuracy, NA)) %>%
-  mutate(rt = ifelse(rt > 0, rt * 1000, NA)) %>%
-  mutate(unique_subject = paste(dataset_id, subject, sep = "_")) %>%
-  arrange(unique_subject, block, trial) %>%
-  group_by(unique_subject, block) %>% 
   mutate(
-    acc_lag1 = lag(accuracy, 1),
-    acc_lag2 = lag(accuracy, 2),
-    acc_lag3 = lag(accuracy, 3),
-    acc_lead1 = lead(accuracy, 1),
-    acc_lead2 = lead(accuracy, 2),
-    acc_lead3 = lead(accuracy, 3),
-    
-    rt_lag1 = lag(rt, 1),
-    rt_lag2 = lag(rt, 2),
-    rt_lag3 = lag(rt, 3),
-    rt_lead1 = lead(rt, 1),
-    rt_lead2 = lead(rt, 2),
-    rt_lead3 = lead(rt, 3)
-  ) %>% 
-  ungroup()
+    rt       = ifelse(rt > 0 & rt < 100, rt * 1000, NA),
+    accuracy = ifelse(accuracy %in% c(0, 1) & !is.na(rt), accuracy, NA),
+    rt       = ifelse(is.na(accuracy), NA, rt)
+  ) %>%
+  mutate(unique_subject = paste(dataset_id, subject, sep = "_")) %>%
+  arrange(unique_subject, block, trial)   # trial order is needed for lag()/lead() in Block 2
+
+# chance level per dataset (Node 4)
+chance_levels <- readxl::read_excel("data/ACDC_dataset_info.xlsx") %>%
+  transmute(dataset_id, chance = 1 / num_response_options)
+
+# check: chance level available for every dataset?
+missing_chance <- setdiff(unique(raw_data$dataset_id),
+                          chance_levels$dataset_id[!is.na(chance_levels$chance)])
+if (length(missing_chance) > 0) {
+  warning("No chance level for DS: ", paste(missing_chance, collapse = ", "),
+          " -> fallback 0.5")
+}
+
+# fallback: preregistered 50 %
+chance_levels <- chance_levels %>% mutate(chance = coalesce(chance, 0.5))
+
 
 #define the mutiverse 
 M <- multiverse()
@@ -143,46 +159,62 @@ inside(M, {
   
   # summary per subject (based on eligible trials)
   subject_summaries <- df_flags %>%
-    filter(rt_abs_valid == TRUE) %>% 
-    group_by(unique_subject) %>%
-    summarise(
-      subj_acc = mean(accuracy, na.rm = TRUE),
-      subj_mean_rt = mean(rt, na.rm = TRUE)
-    ) %>%
-    mutate(
-      grand_acc_mean = mean(subj_acc),
-      grand_acc_sd = sd(subj_acc),
-      grand_rt_mean = mean(subj_mean_rt),
-      grand_rt_sd = sd(subj_mean_rt)
-    )
+      filter(rt_eligible == TRUE) %>%     # after Node 1 AND Node 3
+      group_by(dataset_id, unique_subject) %>%
+      summarise(
+        subj_acc = mean(accuracy, na.rm = TRUE),
+        subj_mean_rt = mean(rt, na.rm = TRUE),     # untransformed, as preregistered
+        .groups = "drop"
+      ) %>%
+      group_by(dataset_id) %>%            # boundaries per dataset
+      mutate(
+        grand_acc_mean = mean(subj_acc),
+        grand_acc_sd = sd(subj_acc)
+      ) %>%
+    ungroup() %>%
+    left_join(chance_levels, by = "dataset_id")   # adds column "chance"
   
   valid_subj_acc <- branch(node4_subj_acc,
                            "no"       ~ subject_summaries,
-                           "below_50" ~ subject_summaries %>% filter(subj_acc >= 0.50),
+                           "below_chance" ~ subject_summaries %>% filter(subj_acc > chance),
                            "sd_3"     ~ subject_summaries %>% filter(subj_acc >= (grand_acc_mean - 3*grand_acc_sd) & subj_acc <= (grand_acc_mean + 3*grand_acc_sd)),
-                           "both"     ~ subject_summaries %>% filter(subj_acc >= 0.50 & subj_acc >= (grand_acc_mean - 3*grand_acc_sd) & subj_acc <= (grand_acc_mean + 3*grand_acc_sd))
+                           "both"     ~ subject_summaries %>% filter(subj_acc > chance & subj_acc >= (grand_acc_mean - 3*grand_acc_sd) & subj_acc <= (grand_acc_mean + 3*grand_acc_sd))
   )
   
   valid_subj_final <- branch(node5_subj_rt,
                              "none" ~ valid_subj_acc,
-                             "sd_3" ~ valid_subj_acc %>% filter(subj_mean_rt >= (grand_rt_mean - 3*grand_rt_sd) & subj_mean_rt <= (grand_rt_mean + 3*grand_rt_sd))
+                             "sd_3" ~ valid_subj_acc %>%
+                               group_by(dataset_id) %>%       # boundaries after Node 4
+                               filter(abs(subj_mean_rt - mean(subj_mean_rt)) <= 3 * sd(subj_mean_rt)) %>%
+                               ungroup()
   )
   
-  # merge flag to df
+  # merge subject flag + define valid trials
   df_flags <- df_flags %>%
-    mutate(subj_eligible = unique_subject %in% valid_subj_final$unique_subject)
-  
+    mutate(
+      subj_eligible = unique_subject %in% valid_subj_final$unique_subject,
+      ok = coalesce(rt_eligible & subj_eligible & !is.na(accuracy), FALSE),
+      # invalid trials (outlier, excluded subject, non-response) must not
+      # define the status of their neighbours -> their accuracy becomes NA
+      acc_valid = if_else(ok, accuracy, NA)
+    ) %>%
+    group_by(unique_subject, block) %>%
+    mutate(
+      acc_lag1  = lag(acc_valid, 1),  acc_lag2  = lag(acc_valid, 2),  acc_lag3  = lag(acc_valid, 3),
+      acc_lead1 = lead(acc_valid, 1), acc_lead2 = lead(acc_valid, 2), acc_lead3 = lead(acc_valid, 3)
+    ) %>%
+    ungroup()
   
   # =========================================================================
   # BLOCK 3: Node 6 - Trial elegibility
   # =========================================================================
   
-  df_n7 <- branch(node7_restrictions,
+  df_n6 <- branch(node6_eligibility,
                   
                   # -----------------------------------------------------------------------
                   # OPTION 1: No restrictions
                   # -----------------------------------------------------------------------
-                  "none" ~ df_flags %>% group_by(unique_subject, block) %>% mutate(
+                  "none" ~ df_flags %>% mutate(
                     elig_e1 = TRUE, elig_con_e1 = TRUE,
                     elig_e2 = TRUE, elig_con_e2 = TRUE,
                     elig_e3 = TRUE, elig_con_e3 = TRUE,
@@ -192,7 +224,7 @@ inside(M, {
                   # -----------------------------------------------------------------------
                   # OPTION 2: "Target correct"
                   # -----------------------------------------------------------------------
-                  "target_correct_blank" ~ df_flags %>% group_by(unique_subject, block) %>% mutate(
+                  "target_correct_blank" ~ df_flags %>% mutate(
                     elig_e1 = (accuracy == 1), elig_con_e1 = (accuracy == 1),
                     elig_e2 = (accuracy == 1), elig_con_e2 = (accuracy == 1),
                     elig_e3 = (accuracy == 1), elig_con_e3 = (accuracy == 1),
@@ -203,7 +235,7 @@ inside(M, {
                   # OPTION 3: "CEX"
                   # -----------------------------------------------------------------------
                   
-                  "cex_sequence" ~ df_flags %>% group_by(unique_subject, block) %>% mutate(
+                  "cex_sequence" ~ df_flags %>% mutate(
                     
                     # PE Eligibility (C-E-X):
                     elig_e1 = (acc_lag1 == 0 & acc_lag2 == 1),
@@ -223,9 +255,9 @@ inside(M, {
                   # -----------------------------------------------------------------------
                   # OPTION 4: Strict CCEC-Sequence (Control = CC)
                   # # -----------------------------------------------------------------------
-                  "ccec_strict" ~ df_flags %>% group_by(unique_subject, block) %>% mutate(
+                  "ccec_strict" ~ df_flags %>% mutate(
                     
-                    # POST-ERROR ELIGIBILITY (Always E+1 in Node 8)
+                    # POST-ERROR ELIGIBILITY (Always E+1 in Node 7)
                     elig_e1 = (accuracy == 1 & acc_lag1 == 0 & acc_lag2 == 1 & acc_lag3 == 1),
                     
                     # CONTROL ELIGIBILITY (CC for all baselines)
@@ -239,36 +271,39 @@ inside(M, {
                     
                     elig_classic = (accuracy == 1 & acc_lag1 == 1)
                   )
-  ) %>% ungroup()
+  ) 
   
   # =========================================================================
   # BLOCK 4: Node 7 - TRIAL DEFINITION 
   # =========================================================================
   
-  df_n8 <- branch(node8_trial_def,
+  df_n7 <- branch(node7_trial_def,
                   
-                  "classic" ~ df_n7 %>%
-                    group_by(unique_subject, block) %>%
+                  "classic" ~ df_n6 %>%
                     mutate(
                       Trial_Status = case_when(
                         acc_lag1 == 0 & elig_e1 == TRUE ~ "post_error",
                         acc_lag1 == 1 & elig_classic == TRUE ~ "control",
                         TRUE ~ NA_character_
                       )
-                    ) %>% ungroup(),
+                    ),
                   
-                  "robust_e1" ~ df_n7 %>%
-                    group_by(unique_subject, block) %>%
+                  "robust_e1" ~ df_n6 %>%
                     mutate(
+                      # candidates (trial itself valid, error in between valid)
+                      is_pe  = coalesce(acc_lag1  == 0 & elig_e1     & ok, FALSE),           # E+1
+                      is_con = coalesce(acc_lead1 == 0 & elig_con_e1 & ok, FALSE) & !is_pe,  # E-1 (E X E: X stays post-error)
+                      # paired: E+1 and E-1 of the SAME error (two trials apart);
+                      # no group_by needed, the lags above never cross block/subject borders
                       Trial_Status = case_when(
-                        acc_lag1 == 0 & elig_e1 == TRUE ~ "post_error",
-                        acc_lead1 == 0 & elig_con_e1 == TRUE ~ "control",
+                        is_pe  & lag(is_con, 2, default = FALSE) ~ "post_error",
+                        is_con & lead(is_pe, 2, default = FALSE) ~ "control",
                         TRUE ~ NA_character_
                       )
-                    ) %>% ungroup(),
+                    ) %>%
+                    select(-is_pe, -is_con),
                   
-                  "extended_e2" ~ df_n7 %>%
-                    group_by(unique_subject, block) %>%
+                  "extended_e2" ~ df_n6 %>%
                     mutate(
                       Trial_Status = case_when(
                         acc_lag1 == 0 & elig_e1 == TRUE ~ "post_error",
@@ -277,10 +312,9 @@ inside(M, {
                         
                         TRUE ~ NA_character_
                       )
-                    ) %>% ungroup(),
+                    ),
                   
-                  "extended_e3" ~ df_n7 %>%
-                    group_by(unique_subject, block) %>%
+                  "extended_e3" ~ df_n6 %>%
                     mutate(
                       Trial_Status = case_when(
                         acc_lag1 == 0 & elig_e1 == TRUE ~ "post_error",
@@ -289,17 +323,17 @@ inside(M, {
                         
                         TRUE ~ NA_character_
                       )
-                    ) %>% ungroup(),
+                    ),
                   
-                  "matching" ~ match_trials_hajcak(df_n7)
+                  "matching" ~ match_trials_hajcak(df_n6)
   )
   
   # =========================================================================
   # BLOCK 5: final filter
   # =========================================================================
   
-  df_clean_pre <- df_n8 %>%
-    filter(!is.na(Trial_Status) & rt_eligible == TRUE & subj_eligible == TRUE)
+  df_clean_pre <- df_n7 %>%
+    filter(!is.na(Trial_Status), ok)   # ok = valid trial (Node 1-5, has a response)
   
   # Node 8: count PE trials
   pe_counts <- df_clean_pre %>%
@@ -308,7 +342,7 @@ inside(M, {
     count() %>%
     ungroup()
   
-  df_clean <- branch(node6_trial_count,
+  df_clean <- branch(node8_min_pe_trials,
                      "none" ~ df_clean_pre,
                      "min_10" ~ df_clean_pre %>% filter(unique_subject %in% pe_counts$unique_subject[pe_counts$n >= 10])
   )
@@ -337,7 +371,7 @@ inside(M, {
   n_subjects_final <- length(unique(df_clean$unique_subject))
   
   # Save RAM 
-  rm(list = intersect(ls(), c("df_flags", "df_n7", "df_n8", "df_clean_pre", 
+  rm(list = intersect(ls(), c("df_flags", "df_n6", "df_n7", "df_clean_pre", 
                               "df_clean", "pe_counts", "meta_results",
                               "subject_summaries", "valid_subj_acc", "valid_subj_final")))
   gc()
@@ -391,9 +425,9 @@ ggsave("SCA_Exploratory_Plot_final.png", final_sca_plot, width = 12, height = 9,
 
 # notes and error checks #####
 
-# Durchschnittliche Probandenzahl pro Trial Eligibility (Node 7) berechnen
+# Durchschnittliche Probandenzahl pro Trial Eligibility (Node 6) berechnen
 participant_summary <- final_results_clean %>%
-  group_by(node7_restrictions) %>%
+  group_by(node6_eligibility) %>%
   summarise(
     mean_participants = mean(n_subjects_final, na.rm = TRUE),
     sd_participants   = sd(n_subjects_final, na.rm = TRUE),

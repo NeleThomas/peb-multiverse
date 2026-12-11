@@ -6,8 +6,8 @@ run_meta_analysis <- function(df_clean) {
   
   # 1. unique_subject-Level: RT for PE and control 
   subj_data_temp <- df_clean %>%
-    group_by(dataset_id, task_name, unique_subject, Trial_Status) %>%
-    summarise(mean_rt = mean(rt, na.rm = TRUE), .groups = "drop") %>%
+    group_by(study_id, dataset_id, task_name, unique_subject, Trial_Status) %>%
+    summarise(mean_rt = mean(target_rt, na.rm = TRUE), .groups = "drop") %>%
     pivot_wider(names_from = Trial_Status, values_from = mean_rt)
   
   # NAs in case of too strict filters
@@ -21,7 +21,7 @@ run_meta_analysis <- function(df_clean) {
   
   # 2. Dataset-Level: Cohen's dz per study
   study_data <- subj_data %>%
-    group_by(dataset_id, task_name) %>%
+    group_by(study_id, dataset_id, task_name) %>%
     summarise(
       n_subj = n(),
       mean_diff = mean(diff, na.rm = TRUE),
@@ -35,10 +35,12 @@ run_meta_analysis <- function(df_clean) {
       vi_dz = (1 / n_subj) + ((yi_dz^2) / (2 * n_subj)) # Variance-formula for dz
     )
   
-  # 3. PRIMARY ANALYSIS: Overall Meta-Analysis (Random-Effects)
+  # 3. PRIMARY ANALYSIS: Overall Meta-Analysis (Random-Effects) 
+  # three-level model: datasets nested in studies
   if(nrow(study_data) > 1) {
     meta_overall <- tryCatch({
-      rma(yi = yi_dz, vi = vi_dz, data = study_data, method = "REML")
+      rma.mv(yi = yi_dz, V = vi_dz, random = ~ 1 | study_id / dataset_id,
+             data = study_data, method = "REML")
     }, error = function(e) NULL)
     
     if(!is.null(meta_overall)){

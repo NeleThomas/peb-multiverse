@@ -25,7 +25,7 @@ cat("range:        [", round(global_stats$min_d, 2), ", ", round(global_stats$ma
 cat("--- effect sizes per trial definition (Node 7) ---\n")
 trial_def_stats <- final_results_clean %>%
   filter(!is.na(d_value)) %>%
-  group_by(node8_trial_def) %>% 
+  group_by(node7_trial_def) %>% 
   summarise(
     mean_d = mean(d_value),
     median_d = median(d_value),
@@ -54,10 +54,10 @@ print(bounds_stats)
 # ------------------------------------------------------------------------------
 # 4. effect sizes per minimum trial count (Node 8)
 # ------------------------------------------------------------------------------
-cat("--- effect sizes per minimum trial count (Node 1) ---\n")
+cat("--- effect sizes per minimum trial count (Node 8) ---\n")
 bounds_stats <- final_results_clean %>%
   filter(!is.na(d_value)) %>%
-  group_by(node6_trial_count) %>% 
+  group_by(node8_min_pe_trials) %>% 
   summarise(
     mean_d = mean(d_value),
     median_d = median(d_value),
@@ -72,8 +72,8 @@ print(bounds_stats)
 cat("\n--- effect sizes: robust approach x minimum trial count ---\n")
 robust_interaction_stats <- final_results_clean %>%
   filter(!is.na(d_value)) %>%
-  filter(node8_trial_def == "robust_e1") %>% # Isoliert den robust approach
-  group_by(node6_trial_count) %>% 
+  filter(node7_trial_def == "robust_e1") %>% # Isoliert den robust approach
+  group_by(node8_min_pe_trials) %>% 
   summarise(
     mean_d = mean(d_value),
     median_d = median(d_value),
