@@ -6,3 +6,7 @@ code_review_todo.docx
 code_review_todo.log
 ~$de_review_todo.docx
 zeitplan.md
+output/
+.RData
+.Rhistory
+.DS_Store

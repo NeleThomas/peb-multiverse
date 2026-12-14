@@ -1,30 +1,34 @@
-# Installing and loading packages ####
-# (Uncomment the install lines if you run this on a new machine)
+# ==============================================================================
+# Main script
+# Multiverse analysis of post-error slowing (PES) and post-error accuracy (PEA)
+# ==============================================================================
+
+# ==============================================================================
+# Packages
+# ==============================================================================
+# Uncomment the install lines when running the script on a new machine
 # install.packages("tidyverse") 
 # install.packages("multiverse")
-# install.packages("lme4")
-# install.packages("dplyr")
 # install.packages("acdcquery")
-# install.packages("ggplot2")
 # install.packages("future")
 # install.packages("patchwork")
 # install.packages("metafor")
 # install.packages("readxl")
+# install.packages("clue")
 
 library(tidyverse)
 library(multiverse)
-library(lme4)
-library(dplyr)
 library(acdcquery)
-library(ggplot2)
 library(future)
-library(parallel)
 library(patchwork) 
-library(tidyr)
 library(metafor)
-library(readr)
 
-# 2. loading Custom Functions ####
+# Output folder for results and plots
+dir.create("output", showWarnings = FALSE)
+
+# ==============================================================================
+# Custom functions
+# ==============================================================================
 
 source("match_trials_hajcak.R")
 source("generate_sca_plot.R")
@@ -33,9 +37,11 @@ source("effect_size_extraction.R")
 source("generate_task_plot.R")
 source("generate_sca_plot_main.R")
 
-# load data ####
-db_filepath <- "data/acdc.db"# specify location of the db
-conn <- connect_to_db(db_filepath) # establish a connection
+# ==============================================================================
+# Load data
+# ==============================================================================
+db_filepath <- "data/acdc.db"   # location of the database
+conn <- connect_to_db(db_filepath)   # establish a connection
 
 argument_list <- list()
 argument_list <- add_argument(
@@ -55,6 +61,7 @@ columns <- c("task_name"
              , "rt"
              , "accuracy"
              , "study_id"
+             , "observation_id"   # DB order, needed to separate sessions (see below)
 )
 all_true <- "and"
 
@@ -66,21 +73,19 @@ raw_data <- query_db(
   argument_relation = all_true
 )
 
-# NUR ZUM TESTEN 
+# For testing only: first 3 datasets
 #raw_data <- raw_data %>% filter(dataset_id %in% unique(raw_data$dataset_id)[1:3])
 
-# ---------------------------------------------------------
+# ==============================================================================
 # Sample description
-# ---------------------------------------------------------
+# ==============================================================================
 source("sample_description.R")
 
-##################### the multiverse #####################
+# ==============================================================================
+# Data preparation (before the multiverse)
+# ==============================================================================
 
-# ---------------------------------------------------------
-# Sort the data before the multiverse
-# ---------------------------------------------------------
-
-# rt unit check
+# RT unit check: RTs must be in seconds
 rt_check <- raw_data %>%
   group_by(dataset_id) %>%
   summarise(median_rt = median(rt[rt > 0 & rt < 100], na.rm = TRUE))
@@ -98,13 +103,20 @@ raw_data <- raw_data %>%
     rt       = ifelse(is.na(accuracy), NA, rt)
   ) %>%
   mutate(unique_subject = paste(dataset_id, subject, sep = "_")) %>%
-  arrange(unique_subject, block, trial)   # trial order is needed for lag()/lead() in Block 2
+  # Session: some datasets (DS 2-4, test/retest) repeat the same block/trial numbers in a
+  # second session -> k-th occurrence of a block/trial number (in DB order) = session k
+  # (all other datasets: session = 1)
+  arrange(observation_id) %>%
+  group_by(unique_subject, block, trial) %>%
+  mutate(session = row_number()) %>%
+  ungroup() %>%
+  arrange(unique_subject, session, block, trial)   # trial order is needed for lag()/lead() in Block 2
 
-# chance level per dataset (Node 4)
+# Chance level per dataset (Node 4)
 chance_levels <- readxl::read_excel("data/ACDC_dataset_info.xlsx") %>%
   transmute(dataset_id, chance = 1 / num_response_options)
 
-# check: chance level available for every dataset?
+# Check: chance level available for every dataset?
 missing_chance <- setdiff(unique(raw_data$dataset_id),
                           chance_levels$dataset_id[!is.na(chance_levels$chance)])
 if (length(missing_chance) > 0) {
@@ -112,21 +124,23 @@ if (length(missing_chance) > 0) {
           " -> fallback 0.5")
 }
 
-# fallback: preregistered 50 %
+# Fallback: 50 %
 chance_levels <- chance_levels %>% mutate(chance = coalesce(chance, 0.5))
 
 
-#define the mutiverse 
+# ==============================================================================
+# Multiverse definition
+# ==============================================================================
 M <- multiverse()
 inside(M, {
   
-  # =========================================================================
-  # BLOCK 1: Preprocessing & Outlier-Flags (Nodes 1, 2, 3)
-  # =========================================================================
+  # ----------------------------------------------------------------------------
+  # Block 1: Preprocessing and trial outlier flags (Nodes 1-3)
+  # ----------------------------------------------------------------------------
   
   df_flags <- raw_data %>%
     mutate(
-      # Node 1: Absolute Trial Boundaries 
+      # Node 1: absolute trial boundaries
       rt_abs_valid = branch(node1_trial_bounds, 
                             "yes" ~ rt >= 150 & rt <= 2000, 
                             "no"  ~ TRUE),
@@ -137,7 +151,7 @@ inside(M, {
                          "log"  ~ log(rt))
      ) %>%
     
-    # Node 3: Within-unique_subject Outlier (based on 'target_rt')
+    # Node 3: within-subject outliers (based on target_rt)
     group_by(unique_subject) %>%
     mutate(
       rt_within_valid = branch(node3_within_subj_outlier,
@@ -147,23 +161,22 @@ inside(M, {
       )
     ) %>%
     
-    # Regroup 
     group_by(unique_subject, block) %>%
-    # final Trial-RT-Flag
+    # Final trial RT flag (Nodes 1 and 3)
     mutate(rt_eligible = rt_abs_valid & rt_within_valid) %>%
     ungroup()
   
-  # =========================================================================
-  # BLOCK 2: Subject-Level Exclusions (Nodes 4 & 5)
-  # =========================================================================
+  # ----------------------------------------------------------------------------
+  # Block 2: Subject-level exclusions (Nodes 4 and 5)
+  # ----------------------------------------------------------------------------
   
-  # summary per subject (based on eligible trials)
+  # Summary per subject (eligible trials with a response)
   subject_summaries <- df_flags %>%
-      filter(rt_eligible == TRUE) %>%     # after Node 1 AND Node 3
+    filter(rt_eligible == TRUE, !is.na(accuracy)) %>%
       group_by(dataset_id, unique_subject) %>%
       summarise(
         subj_acc = mean(accuracy, na.rm = TRUE),
-        subj_mean_rt = mean(rt, na.rm = TRUE),     # untransformed, as preregistered
+        subj_mean_rt = mean(rt, na.rm = TRUE),     # untransformed
         .groups = "drop"
       ) %>%
       group_by(dataset_id) %>%            # boundaries per dataset
@@ -189,31 +202,29 @@ inside(M, {
                                ungroup()
   )
   
-  # merge subject flag + define valid trials
+  # Merge subject flag and define valid trials
   df_flags <- df_flags %>%
     mutate(
       subj_eligible = unique_subject %in% valid_subj_final$unique_subject,
       ok = coalesce(rt_eligible & subj_eligible & !is.na(accuracy), FALSE),
-      # invalid trials (outlier, excluded subject, non-response) must not
-      # define the status of their neighbours -> their accuracy becomes NA
+      # Invalid trials (outlier, excluded subject, non-response) must not
+      # define the status of their neighbors -> their accuracy becomes NA
       acc_valid = if_else(ok, accuracy, NA)
     ) %>%
-    group_by(unique_subject, block) %>%
+    group_by(unique_subject, session, block) %>%
     mutate(
-      acc_lag1  = lag(acc_valid, 1),  acc_lag2  = lag(acc_valid, 2),  acc_lag3  = lag(acc_valid, 3),
-      acc_lead1 = lead(acc_valid, 1), acc_lead2 = lead(acc_valid, 2), acc_lead3 = lead(acc_valid, 3)
+      acc_lag1  = dplyr::lag(acc_valid, 1),  acc_lag2  = dplyr::lag(acc_valid, 2),  acc_lag3  = dplyr::lag(acc_valid, 3),
+      acc_lead1 = dplyr::lead(acc_valid, 1), acc_lead2 = dplyr::lead(acc_valid, 2), acc_lead3 = dplyr::lead(acc_valid, 3)
     ) %>%
     ungroup()
   
-  # =========================================================================
-  # BLOCK 3: Node 6 - Trial elegibility
-  # =========================================================================
+  # ----------------------------------------------------------------------------
+  # Block 3: Trial eligibility (Node 6)
+  # ----------------------------------------------------------------------------
   
   df_n6 <- branch(node6_eligibility,
                   
-                  # -----------------------------------------------------------------------
-                  # OPTION 1: No restrictions
-                  # -----------------------------------------------------------------------
+                  # Option 1: no restrictions
                   "none" ~ df_flags %>% mutate(
                     elig_e1 = TRUE, elig_con_e1 = TRUE,
                     elig_e2 = TRUE, elig_con_e2 = TRUE,
@@ -221,9 +232,7 @@ inside(M, {
                     elig_classic = TRUE
                   ),
                   
-                  # -----------------------------------------------------------------------
-                  # OPTION 2: "Target correct"
-                  # -----------------------------------------------------------------------
+                  # Option 2: target correct
                   "target_correct_blank" ~ df_flags %>% mutate(
                     elig_e1 = (accuracy == 1), elig_con_e1 = (accuracy == 1),
                     elig_e2 = (accuracy == 1), elig_con_e2 = (accuracy == 1),
@@ -231,16 +240,14 @@ inside(M, {
                     elig_classic = (accuracy == 1)
                   ),
                   
-                  # -----------------------------------------------------------------------
-                  # OPTION 3: "CEX"
-                  # -----------------------------------------------------------------------
+                  # Option 3: CEX sequence
                   
                   "cex_sequence" ~ df_flags %>% mutate(
                     
-                    # PE Eligibility (C-E-X):
+                    # PE eligibility (C-E-X)
                     elig_e1 = (acc_lag1 == 0 & acc_lag2 == 1),
                     
-                    # Control Eligibility (post-correct)
+                    # Control eligibility (post-correct)
                     elig_con_e1 = (acc_lag1 == 1),
                     
                     elig_e2     = (acc_lag1 == 1),
@@ -252,15 +259,13 @@ inside(M, {
                     elig_classic = (acc_lag1 == 1)
                   ),
                   
-                  # -----------------------------------------------------------------------
-                  # OPTION 4: Strict CCEC-Sequence (Control = CC)
-                  # # -----------------------------------------------------------------------
+                  # Option 4: strict CCEC sequence (control = CC)
                   "ccec_strict" ~ df_flags %>% mutate(
                     
-                    # POST-ERROR ELIGIBILITY (Always E+1 in Node 7)
+                    # PE eligibility (always E+1 in Node 7)
                     elig_e1 = (accuracy == 1 & acc_lag1 == 0 & acc_lag2 == 1 & acc_lag3 == 1),
                     
-                    # CONTROL ELIGIBILITY (CC for all baselines)
+                    # Control eligibility (CC for all baselines)
                     elig_con_e1 = (accuracy == 1 & acc_lag1 == 1),
                     
                     elig_e2     = (accuracy == 1 & acc_lag1 == 1),
@@ -273,9 +278,9 @@ inside(M, {
                   )
   ) 
   
-  # =========================================================================
-  # BLOCK 4: Node 7 - TRIAL DEFINITION 
-  # =========================================================================
+  # ----------------------------------------------------------------------------
+  # Block 4: Trial definition (Node 7)
+  # ----------------------------------------------------------------------------
   
   df_n7 <- branch(node7_trial_def,
                   
@@ -290,26 +295,19 @@ inside(M, {
                   
                   "robust_e1" ~ df_n6 %>%
                     mutate(
-                      # candidates (trial itself valid, error in between valid)
-                      is_pe  = coalesce(acc_lag1  == 0 & elig_e1     & ok, FALSE),           # E+1
-                      is_con = coalesce(acc_lead1 == 0 & elig_con_e1 & ok, FALSE) & !is_pe,  # E-1 (E X E: X stays post-error)
-                      # paired: E+1 and E-1 of the SAME error (two trials apart);
-                      # no group_by needed, the lags above never cross block/subject borders
                       Trial_Status = case_when(
-                        is_pe  & lag(is_con, 2, default = FALSE) ~ "post_error",
-                        is_con & lead(is_pe, 2, default = FALSE) ~ "control",
+                        acc_lag1  == 0 & elig_e1     ~ "post_error",   # E+1
+                        acc_lead1 == 0 & elig_con_e1 ~ "control",      # E-1 
                         TRUE ~ NA_character_
                       )
-                    ) %>%
-                    select(-is_pe, -is_con),
+                    ),
                   
                   "extended_e2" ~ df_n6 %>%
                     mutate(
                       Trial_Status = case_when(
                         acc_lag1 == 0 & elig_e1 == TRUE ~ "post_error",
-                        acc_lead2 == 0 & elig_con_e2 == TRUE ~ "control",
-                        acc_lag2 == 0 & elig_e2 == TRUE ~ "control",
-                        
+                        acc_lead2 == 0 & elig_con_e2 == TRUE ~ "control_pre",    # E-2 
+                        acc_lag2 == 0 & elig_e2 == TRUE ~ "control_post",        # E+2
                         TRUE ~ NA_character_
                       )
                     ),
@@ -318,9 +316,8 @@ inside(M, {
                     mutate(
                       Trial_Status = case_when(
                         acc_lag1 == 0 & elig_e1 == TRUE ~ "post_error",
-                        acc_lead3 == 0 & elig_con_e3 == TRUE ~ "control",
-                        acc_lag3 == 0 & elig_e3 == TRUE ~ "control",
-                        
+                        acc_lead3 == 0 & elig_con_e3 == TRUE ~ "control_pre",    # E-3
+                        acc_lag3 == 0 & elig_e3 == TRUE ~ "control_post",        # E+3
                         TRUE ~ NA_character_
                       )
                     ),
@@ -328,14 +325,14 @@ inside(M, {
                   "matching" ~ match_trials_hajcak(df_n6)
   )
   
-  # =========================================================================
-  # BLOCK 5: final filter
-  # =========================================================================
+  # ----------------------------------------------------------------------------
+  # Block 5: Final filter and minimum number of PE trials (Node 8)
+  # ----------------------------------------------------------------------------
   
   df_clean_pre <- df_n7 %>%
-    filter(!is.na(Trial_Status), ok)   # ok = valid trial (Node 1-5, has a response)
+    filter(!is.na(Trial_Status), ok)   # ok = valid trial (Nodes 1-5, has a response)
   
-  # Node 8: count PE trials
+  # Node 8: number of PE trials per subject
   pe_counts <- df_clean_pre %>%
     filter(Trial_Status == "post_error") %>%
     group_by(unique_subject) %>%
@@ -348,121 +345,111 @@ inside(M, {
   )
   
   
-  # =========================================================================
-  # BLOCK 6: Meta-Analysis & Exploratory Meta-Regression via Custom Function
-  # =========================================================================
+  # ----------------------------------------------------------------------------
+  # Block 6: Meta-analyses for PES and PEA
+  # ----------------------------------------------------------------------------
   
-  # 1. Call custom function and pass the cleaned data
-  meta_results <- run_meta_analysis(df_clean)
+  # 1. Flag: is PEA calculated in this universe? (not if Node 6 requires correct PE trials)
+  pea_allowed <- branch(node6_eligibility,
+                        "none"                 ~ TRUE,
+                        "target_correct_blank" ~ FALSE,
+                        "cex_sequence"         ~ TRUE,
+                        "ccec_strict"          ~ FALSE)
   
-  # 2. Extract the primary meta-analysis results for the multiverse
-  d_value     <- meta_results$d_value
-  ci_low      <- meta_results$ci_low
-  ci_high     <- meta_results$ci_high
+  # 2. Results as lists (d_value, ci_low, ..., study_data), see run_meta_analysis.R
+  #    pes / pea must NOT be removed below: extract_variables() reads them after the run
+  pes <- run_meta_analysis(df_clean, dv = "target_rt")
+  # PEA not calculated (pea_allowed = FALSE) -> empty input (0 rows) -> all PEA results NA (same structure as PES)
+  pea <- run_meta_analysis(if (pea_allowed) df_clean else df_clean[0, ], dv = "accuracy")
   
-  # 3. Extract the exploratory meta-regression results (EMMs & p-value)
-  emm_flanker <- meta_results$emm_flanker
-  emm_simon   <- meta_results$emm_simon
-  emm_stroop  <- meta_results$emm_stroop
-  qm_pvalue   <- meta_results$qm_pvalue
-  
-  # 4. Extract final trial and subject count
+  # 3. Final number of trials and subjects
   n_trials_final   <- nrow(df_clean)
   n_subjects_final <- length(unique(df_clean$unique_subject))
   
-  # Save RAM 
+  
+  # 4. Mean number of PE and control trials per subject (preregistered descriptives)
+  #    control = all non-PE labels (incl. "control_pre"/"control_post" of extended)
+  trial_counts <- df_clean %>%
+    group_by(unique_subject) %>%
+    summarise(n_pe  = sum(Trial_Status == "post_error"),
+              n_con = sum(Trial_Status != "post_error"), .groups = "drop")
+  n_pe_mean  <- mean(trial_counts$n_pe)
+  n_con_mean <- mean(trial_counts$n_con)
+  
+  # 5. Free memory
   rm(list = intersect(ls(), c("df_flags", "df_n6", "df_n7", "df_clean_pre", 
-                              "df_clean", "pe_counts", "meta_results",
-                              "subject_summaries", "valid_subj_acc", "valid_subj_final")))
+                              "df_clean", "pe_counts",
+                              "subject_summaries", "valid_subj_acc", "valid_subj_final", "trial_counts")))
   gc()
   
 })
 
-# OPTIONAL: Uncomment to use multiple CPU cores
-# plan(multisession, workers = parallel::detectCores() - 1)
-
-execute_multiverse(M, progress = TRUE)
-
-
-
-##########################################################
-# BLOCK 4: extract results
-##########################################################
-
-final_results_clean <- extract_variables(M, d_value, ci_low, ci_high,
-                                         emm_flanker, emm_simon, emm_stroop, qm_pvalue,
-                                         n_trials_final, n_subjects_final)
-
-write_csv(final_results_clean, "backup_results.csv")
-
-
-# Generate Plot using Custom Function
-main_sca_plot <- generate_sca_plot_main(final_results_clean)
-print(main_sca_plot)
-ggsave("SCA_Main_Plot_final.png", main_sca_plot, width = 12, height = 9, dpi = 300)
-
-# extract mean, median and range of effect sizes (general and important Nodes)
-effect_sizes <- effect_size_extraction(final_results_clean)
-
-##########################################################
-# BLOCK 5: exploratory analysis (task specificity)
-##########################################################
-# generate task plot and print medians and significance test results
-
-task_plot <- generate_task_plot(final_results_clean)
-
-print(task_plot)
-
-# save plot
-ggsave("Task_EMM_Boxplot.png", task_plot, width = 8, height = 6, dpi = 300)
-
-#SCP for exploratory and main analysis
-final_sca_plot <- generate_sca_plot(final_results_clean)
-
-final_sca_plot
-
-ggsave("SCA_Exploratory_Plot_final.png", final_sca_plot, width = 12, height = 9, dpi = 300)
-
-# notes and error checks #####
-
-# Durchschnittliche Probandenzahl pro Trial Eligibility (Node 6) berechnen
-participant_summary <- final_results_clean %>%
-  group_by(node6_eligibility) %>%
-  summarise(
-    mean_participants = mean(n_subjects_final, na.rm = TRUE),
-    sd_participants   = sd(n_subjects_final, na.rm = TRUE),
-    min_participants  = min(n_subjects_final, na.rm = TRUE),
-    max_participants  = max(n_subjects_final, na.rm = TRUE)
-  ) %>%
-  arrange(desc(mean_participants)) # Sortiert von den meisten zu den wenigsten Probanden
-
-# Tabelle in der Konsole anzeigen
-print(participant_summary)
-
-library(tidyverse)
-
 # ==============================================================================
-# Task Percentages berechnen (basierend auf Trials/Zeilen)
+# Run the multiverse
 # ==============================================================================
 
-task_percentages <- raw_data %>%
-  # 1. Aufgaben in die gewünschten Kategorien einteilen (Groß-/Kleinschreibung ignorieren)
-  mutate(Task_Group = case_when(
-    str_detect(tolower(task_name), "flanker") ~ "Flanker",
-    str_detect(tolower(task_name), "simon")   ~ "Simon",
-    str_detect(tolower(task_name), "stroop")  ~ "Stroop",
-    TRUE ~ "Other"
-  )) %>%
-  # 2. Zählen und Prozentwerte berechnen
-  group_by(Task_Group) %>%
-  summarise(
-    Total_Trials = n(),
-    .groups = "drop"
-  ) %>%
-  mutate(
-    Percentage = round((Total_Trials / sum(Total_Trials)) * 100, 2)
-  ) %>%
-  arrange(desc(Percentage))
+# Sanity check: number of universes (2*2*2*4*2*4*5*2 = 2560)
+n_universes <- nrow(multiverse::expand(M))   # multiverse:: because tidyr also has an expand() function
+if (n_universes != 2560) warning("Expected 2560 universes, but M contains ", n_universes)
 
-# Tabelle in der Konsole anzeigen
-print(task_percentages)
+# Run all universes in parallel
+# Each worker holds its own copy of raw_data -> check RAM before adding workers
+options(future.globals.maxSize = 2 * 1024^3)   # raw_data (~225 MB) is sent to each worker; default limit is 500 MB
+plan(multisession, workers = 4)
+execute_multiverse(M, parallel = TRUE, progress = TRUE)
+plan(sequential)   # stop the workers and free their RAM
+
+
+
+
+# ==============================================================================
+# Extract results
+# ==============================================================================
+
+# pes / pea are lists -> extract_variables() returns list columns
+results_raw <- extract_variables(M, pes, pea, pea_allowed,
+                                 n_trials_final, n_subjects_final, n_pe_mean, n_con_mean)
+
+# Long format: one row per universe x outcome ("pes" / "pea"), one column per result
+results_long <- results_raw %>%
+  unnest(c(pea_allowed, n_trials_final, n_subjects_final, n_pe_mean, n_con_mean)) %>%  # single values, also stored as lists
+  pivot_longer(c(pes, pea), names_to = "outcome", values_to = "res") %>%
+  unnest_wider(res) %>%
+  filter(outcome == "pes" | pea_allowed)   # PEA only where preregistered -> 2560 PES + 1280 PEA rows
+
+# Sanity check: universes that crashed or produced no estimate
+n_errors <- sum(!is.na(unlist(multiverse::expand(M)$.errors)))
+message(n_errors, " universes with errors")
+print(results_long %>% group_by(outcome) %>% summarise(n_universes = n(), n_no_d = sum(is.na(d_value))))
+
+saveRDS(results_long, "output/results_long.rds")    # complete, incl. dz per dataset (study_data)
+write_csv(results_long %>% select(-study_data, -starts_with(".")), "output/backup_results.csv")
+
+# ==============================================================================
+# Summaries and plots per outcome (PES, PEA)
+# ==============================================================================
+# Preliminary plots (final design to follow); the same functions are used for both outcomes,
+# file names and plot titles contain the outcome
+for (o in c("pes", "pea")) {
+  res_o <- results_long %>% filter(outcome == o)
+  cat("\n==================", toupper(o), "==================\n")
+  
+  # Main SCP (overall dz per universe)
+  p_main <- generate_sca_plot_main(res_o) + plot_annotation(title = toupper(o))
+  ggsave(paste0("output/SCA_Main_Plot_", o, ".png"), p_main, width = 12, height = 9, dpi = 300)
+  
+  # Mean, median and range of dz (overall and for important nodes)
+  effect_size_extraction(res_o)
+  
+  # Exploratory: task moderator analysis (QM test, EMMs)
+  p_task <- generate_task_plot(res_o) + plot_annotation(title = toupper(o))
+  ggsave(paste0("output/Task_EMM_Boxplot_", o, ".png"), p_task, width = 8, height = 6, dpi = 300)
+  
+  p_expl <- generate_sca_plot(res_o) + plot_annotation(title = toupper(o))
+  ggsave(paste0("output/SCA_Exploratory_Plot_", o, ".png"), p_expl, width = 12, height = 9, dpi = 300)
+}
+
+# ==============================================================================
+# Package versions (for the paper)
+# ==============================================================================
+writeLines(capture.output(sessionInfo()), "output/sessionInfo.txt")

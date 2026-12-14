@@ -1,10 +1,11 @@
 # ==============================================================================
-# EXPLORATORY ANALYSIS (RQ2): task specific effects (Flanker, Simon, Stroop)
+# Custom function: generate_task_plot
+# Exploratory analysis (RQ2): task-specific effects (Flanker, Simon, Stroop)
 # ==============================================================================
 generate_task_plot <- function(final_results_clean) {
   
+# 1. QM test: in how many universes is task type a significant moderator?
 cat("--- Significance of the Qm-Test (Omnibus-Test) ---\n")
-# in how many universes was it a significant moderator
 qm_stats <- final_results_clean %>%
   filter(!is.na(d_value)) %>% 
   summarise(
@@ -16,6 +17,7 @@ qm_stats <- final_results_clean %>%
 cat("Universes with significant Qm-Test (p < 0.05): ", qm_stats$sig_qm, 
     " of ", qm_stats$total_valid, " (", qm_stats$prop_sig, "%)\n\n", sep = "")
 
+# 2. Median EMM per task
 cat("--- Medians of the Estimated Marginal Means (EMMs) ---\n")
 task_emms <- final_results_clean %>%
   filter(!is.na(d_value)) %>%
@@ -27,10 +29,7 @@ task_emms <- final_results_clean %>%
 
 print(task_emms)
 
-# ==============================================================================
-# EXPLORATORY PLOT: Distribution of EMMs per Task
-# ==============================================================================
-# 1. Long format
+# 3. Plot data (long format)
 plot_data <- final_results_clean %>%
   filter(!is.na(d_value)) %>% 
   select(emm_flanker, emm_simon, emm_stroop) %>%
@@ -39,20 +38,20 @@ plot_data <- final_results_clean %>%
     names_to = "Task",
     values_to = "Effect_Size"
   ) %>%
-  # names for plot
+  # Labels for plot
   mutate(Task = case_when(
     Task == "emm_flanker" ~ "Flanker",
     Task == "emm_simon" ~ "Simon",
     Task == "emm_stroop" ~ "Stroop"
   ))
 
-# 2. generate Plot
+# 4. Plot: distribution of EMMs per task
 task_plot <- ggplot(plot_data, aes(x = Task, y = Effect_Size, fill = Task)) +
-  # Violin-Plot 
+  # Violin plot
   geom_violin(alpha = 0.3, color = NA, trim = FALSE) +
-  # Boxplot 
+  # Box plot
   geom_boxplot(width = 0.2, alpha = 0.8, outlier.size = 0.5, outlier.alpha = 0.3) +
-  # colors and themes
+  # Colors and theme
   scale_fill_manual(values = c("Flanker" = "#e41a1c", "Simon" = "#377eb8", "Stroop" = "#4daf4a")) +
   theme_minimal(base_size = 14) +
   theme(

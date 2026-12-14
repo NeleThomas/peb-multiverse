@@ -1,57 +1,49 @@
 # ==============================================================================
-# Custom Function: match_trials_hajcak
-# Hajcak-Matching (angepasst an PEB_mainscript.R)
+# Custom function: match_trials_hajcak
+# Hajcak matching (adapted to PEB_mainscript.R)
 #
-# Post-Error  = E+1
-# Kontrolle   = C+1, wobei C so gewählt wird, dass RT(C) möglichst nah an RT(E) liegt.
-# Zuordnung: global optimal (LSAP, clue::solve_LSAP), quadrierte Distanz,
-#            ohne Zurücklegen, innerhalb jeder Person.
+# Post-error = E+1
+# Control    = C+1, where C is chosen so that RT(C) is as close as possible to RT(E)
+# Assignment: globally optimal (LSAP, clue::solve_LSAP), squared distance,
+#             without replacement, within each subject
 #
-# Erwartet (aus Block 1–3 des Hauptskripts):
-#   unique_subject, block, trial, accuracy (0/1/NA), rt bzw. target_rt,
+# Expects (from Blocks 1-3 of the main script):
+#   unique_subject, session, block, trial, accuracy (0/1/NA), rt or target_rt,
 #   rt_eligible, subj_eligible, elig_e1, elig_classic
-# Gibt zurück: data mit Spalte Trial_Status ("post_error" / "control" / NA)
+# Returns: data with column Trial_Status ("post_error" / "control" / NA)
 # ==============================================================================
-match_trials_hajcak <- function(data, rt_var = "target_rt") {   # Node 2: log -> Matching auf log-RT
+match_trials_hajcak <- function(data, rt_var = "target_rt") {   # Node 2: log -> matching on log RT
 
-  # ---------------------------------------------------------------
-  # 0. Vorbereitung
-  #    row_id: fortlaufende Nummer -> "Trial danach" = row_id + 1
-  # ---------------------------------------------------------------
+  # 0. Preparation
+  #    row_id: running number -> "next trial" = row_id + 1
   data <- data %>%
-    arrange(unique_subject, block, trial) %>%
+    arrange(unique_subject, session, block, trial) %>%
     mutate(
       row_id   = row_number(),
       match_rt = .data[[rt_var]]
     )
 
-  # ---------------------------------------------------------------
-  # 1. Fehler-Trials E: gültig, und E+1 (im selben Block) ist ein
-  #    gültiger, nach Node 6 zulässiger Post-Error-Trial
-  # ---------------------------------------------------------------
+  # 1. Error trials E: valid, and E+1 (same block) is a valid post-error trial
+  #    that is eligible under Node 6
   error_trials <- data %>%
-    group_by(unique_subject, block) %>%
-    mutate(next_is_pe = lead(coalesce(elig_e1, FALSE) & ok, 1, default = FALSE)) %>%
+    group_by(unique_subject, session, block) %>%
+    mutate(next_is_pe = dplyr::lead(coalesce(elig_e1, FALSE) & ok, 1, default = FALSE)) %>%
     ungroup() %>%
     filter(accuracy == 0, ok, !is.na(match_rt), next_is_pe) %>%
     transmute(unique_subject, error_row = row_id, error_rt = match_rt)
 
-  # ---------------------------------------------------------------
-  # 2. Kandidaten C: korrekt, gültig, und C+1 (im selben Block) ist ein
-  #    gültiger, nach Node 6 zulässiger Kontroll-Trial
-  # ---------------------------------------------------------------
+  # 2. Candidates C: correct, valid, and C+1 (same block) is a valid control trial
+  #    that is eligible under Node 6
   control_candidates <- data %>%
-    group_by(unique_subject, block) %>%
-    mutate(next_is_control = lead(coalesce(elig_classic, FALSE) & ok, 1, default = FALSE)) %>%
+    group_by(unique_subject, session, block) %>%
+    mutate(next_is_control = dplyr::lead(coalesce(elig_classic, FALSE) & ok, 1, default = FALSE)) %>%
     ungroup() %>%
     filter(accuracy == 1, ok, !is.na(match_rt), next_is_control) %>%
     transmute(unique_subject, cand_row = row_id, cand_rt = match_rt)
 
-  # ---------------------------------------------------------------
-  # 3. Matching innerhalb jeder Person (LSAP auf quadrierter Distanz)
-  #    solve_LSAP verlangt nrow <= ncol. Gibt es weniger Kandidaten als
-  #    Fehler, wird transponiert: dann bekommt jeder Kandidat einen Fehler.
-  # ---------------------------------------------------------------
+  # 3. Matching within each subject (LSAP on squared distance)
+  #    solve_LSAP requires nrow <= ncol. If there are fewer candidates than errors,
+  #    the matrix is transposed: then every candidate gets one error
   err_split  <- split(error_trials, error_trials$unique_subject)
   cand_split <- split(control_candidates, control_candidates$unique_subject)
 
@@ -75,10 +67,8 @@ match_trials_hajcak <- function(data, rt_var = "target_rt") {   # Node 2: log ->
     }
   })
 
-  # ---------------------------------------------------------------
-  # 4. Trial_Status setzen: E+1 = post_error, C+1 = control
-  #    (E+1 und C+1 liegen garantiert im selben Block, siehe lead() oben)
-  # ---------------------------------------------------------------
+  # 4. Set Trial_Status: E+1 = post_error, C+1 = control
+  #    (E+1 and C+1 are always in the same block, see lead() above)
   pe_rows  <- if (nrow(matches) > 0L) matches$error_row + 1L else integer(0)
   con_rows <- if (nrow(matches) > 0L) matches$cand_row  + 1L else integer(0)
 
