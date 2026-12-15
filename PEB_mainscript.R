@@ -87,7 +87,7 @@ raw_data <- query_db(
 )
 
 # For testing only: first 3 datasets
-raw_data <- raw_data %>% filter(dataset_id %in% c(65, 72, 75))
+# raw_data <- raw_data %>% filter(dataset_id %in% c(65, 72, 75))
 
 # ==============================================================================
 # Sample description
@@ -110,7 +110,7 @@ if (nrow(bad_units) > 0) {
 }
 
 raw_data <- raw_data %>% 
-  filter(!block %in% c(-999, -998)) %>%   # blocks -999 / -998 = practice blocks
+  filter(block > 0) %>%   # removes practice blocks
   mutate(
     rt       = ifelse(rt > 0 & rt < 100, rt * 1000, NA),
     accuracy = ifelse(accuracy %in% c(0, 1) & !is.na(rt), accuracy, NA),
