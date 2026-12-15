@@ -63,7 +63,7 @@ run_meta_analysis <- function(df_clean, dv) {   # dv = "target_rt" (PES) or "acc
     meta_overall <- fit_rma3(study_data)
     
     if (!is.null(meta_overall)) {
-      pred           <- predict(meta_overall)     # prediction interval = expected range for a NEW dataset
+      pred           <- predict(meta_overall)     # prediction interval = expected range for a new dataset
       d_value        <- as.numeric(meta_overall$b)
       ci_low         <- meta_overall$ci.lb
       ci_high        <- meta_overall$ci.ub
