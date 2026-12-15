@@ -40,8 +40,21 @@ source("generate_sca_plot_main.R")
 # ==============================================================================
 # Load data
 # ==============================================================================
-db_filepath <- "data/acdc.db"   # location of the database
-conn <- connect_to_db(db_filepath)   # establish a connection
+path_to_db       <- "data/acdc.db"   # location of the database
+acdc_version_tag <- "v.1.1.2"        # ACDC release used for the analysis
+update_db        <- TRUE             # download this release if the local file differs
+
+if (!file.exists(path_to_db)) {
+  download_acdc(dirname(path_to_db), tag = acdc_version_tag)
+} else if (update_db) {
+  update_acdc(path_to_db, tag = acdc_version_tag, update = TRUE)
+}
+
+if (!check_acdc(path_to_db, tag = acdc_version_tag)) {
+  stop("ACDC database is not version ", acdc_version_tag)
+}
+
+conn <- connect_to_db(path_to_db)   # establish a connection
 
 argument_list <- list()
 argument_list <- add_argument(
@@ -74,7 +87,7 @@ raw_data <- query_db(
 )
 
 # For testing only: first 3 datasets
-#raw_data <- raw_data %>% filter(dataset_id %in% unique(raw_data$dataset_id)[1:3])
+raw_data <- raw_data %>% filter(dataset_id %in% c(65, 72, 75))
 
 # ==============================================================================
 # Sample description
@@ -97,7 +110,7 @@ if (nrow(bad_units) > 0) {
 }
 
 raw_data <- raw_data %>% 
-  filter(is.na(block) | block != -999) %>%   # block -999 = practice block 
+  filter(!block %in% c(-999, -998)) %>%   # blocks -999 / -998 = practice blocks
   mutate(
     rt       = ifelse(rt > 0 & rt < 100, rt * 1000, NA),
     accuracy = ifelse(accuracy %in% c(0, 1) & !is.na(rt), accuracy, NA),
@@ -125,8 +138,10 @@ if (length(missing_chance) > 0) {
           " -> fallback 0.5")
 }
 
-# Fallback: 50 %
-chance_levels <- chance_levels %>% mutate(chance = coalesce(chance, 0.5))
+# Fallback: 50 % (also for datasets that are missing in the Excel file)
+chance_levels <- tibble(dataset_id = unique(raw_data$dataset_id)) %>%
+  left_join(chance_levels, by = "dataset_id") %>%
+  mutate(chance = coalesce(chance, 0.5))
 
 
 # ==============================================================================
