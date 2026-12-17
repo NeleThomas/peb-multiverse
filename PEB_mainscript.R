@@ -110,7 +110,7 @@ if (nrow(bad_units) > 0) {
 }
 
 raw_data <- raw_data %>% 
-  filter(block > 0) %>%   # removes practice blocks
+  filter(block >= 0) %>%   # removes practice blocks
   mutate(
     rt       = ifelse(rt > 0 & rt < 100, rt * 1000, NA),
     accuracy = ifelse(accuracy %in% c(0, 1) & !is.na(rt), accuracy, NA),
