@@ -410,8 +410,8 @@ if (n_universes != 2560) warning("Expected 2560 universes, but M contains ", n_u
 
 # Run all universes in parallel
 # Each worker holds its own copy of raw_data -> check RAM before adding workers
-options(future.globals.maxSize = 2 * 1024^3)   # raw_data (~225 MB) is sent to each worker; default limit is 500 MB
-plan(multisession, workers = 4)
+# options(future.globals.maxSize = 2 * 1024^3)   # raw_data (~225 MB) is sent to each worker; default limit is 500 MB
+plan(multisession, workers = 11)
 execute_multiverse(M, parallel = TRUE, progress = TRUE)
 plan(sequential)   # stop the workers and free their RAM
 
@@ -469,3 +469,4 @@ for (o in c("pes", "pea")) {
 # Package versions (for the paper)
 # ==============================================================================
 writeLines(capture.output(sessionInfo()), "output/sessionInfo.txt")
+
