@@ -41,7 +41,7 @@ source("generate_sca_plot_main.R")
 # Load data
 # ==============================================================================
 path_to_db       <- "data/acdc.db"   # location of the database
-acdc_version_tag <- "v.1.1.2"        # ACDC release used for the analysis
+acdc_version_tag <- "v.1.1.3"        # ACDC release used for the analysis
 update_db        <- TRUE             # download this release if the local file differs
 
 if (!file.exists(path_to_db)) {
